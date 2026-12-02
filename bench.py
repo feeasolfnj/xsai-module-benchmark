@@ -4,6 +4,7 @@ import argparse,csv,datetime,math,hashlib,json,os,pathlib,re,shlex,shutil,subpro
 from platform_build import source_root, compiler, host_arch, check_library_arch, build_official, cache_value
 from bench_support import BenchError, select_cpus, benchmark_lock, fixed_frequency, frequency_snapshot, check_frequency, records, write_csv, summary, decoder_quality, coding_parameters, coding_allocation
 from cycle_support import cycle_result
+from reference_vectors import load_vector, compare_vector, vector_metric
 P=pathlib.Path;ROOT=P(__file__).resolve().parent
 NAMES={'estimation':'test_pusch_estimation','measurement':'test_pusch_measurement','symbol':'test_pusch_symbol','llr':'test_llr_region','UL':'nr_ulschsim','DL':'nr_dlschsim','neural':'test_neural','demapper':'test_demapper','dft':'bench-coop','idft':'bench-coop'}
 PAIRS={'estimation':(0,1),'measurement':(2,3),'symbol':(4,5),'neural':(6,7),'llr':(8,9),'UL':(10,11),'DL':(12,13),'dft':(14,16),'demapper':None}
@@ -188,7 +189,7 @@ def doctor(a):
 
 def source_signature(key):
  sources={'estimation':['standalone.c'],'measurement':['standalone.c'],'symbol':['standalone.c'],'llr':['random_llr.c'],'neural':['random_neural.c'],'demapper':['random_demapper.c'],'UL':['nr_ulschsim.c','codec_plugin_lifecycle.c'],'DL':['nr_dlschsim.c','codec_plugin_lifecycle.c'],'dft':['bench.c','adapter.c','parallel_fft.c']}
- files=[ROOT/'src'/name for name in sources[key]]+list((ROOT/'src').glob('*.h'))+[ROOT/'platform_build.py',ROOT/'bench.py',ROOT/'cycle_support.py',ROOT/'templates/commands.json']
+ files=[ROOT/'src'/name for name in sources[key]]+list((ROOT/'src').glob('*.h'))+[ROOT/'platform_build.py',ROOT/'bench.py',ROOT/'bench_support.py',ROOT/'reference_vectors.py',ROOT/'cycle_support.py',ROOT/'templates/commands.json']
  return {p.name:sha(p) for p in files}
 
 def run(a):
@@ -211,7 +212,19 @@ def run(a):
  if a.input_bank<1 or a.input_bank>16:raise BenchError('--input-bank must be 1..16')
  if a.metric in ('UL','DL') and a.input_bank!=1:raise BenchError('Input banks are not supported for UL/DL')
  if a.metric not in ('UL','DL') and any(v is not None for v in (a.rb,a.carrier_rb,a.mcs,a.symbols,a.snr,a.trials)):raise BenchError('Radio/trial parameters apply only to UL/DL')
+ reference=None
+ if a.reference_vector:
+  if slot_symbols is not None:raise BenchError('--reference-vector is for a single transform; it cannot be combined with --slot-symbols')
+  reference=load_vector(a.reference_vector)
+  if vector_metric(reference[0])!=a.metric:raise BenchError('Reference vector metric does not match requested metric')
+  if a.input_bank!=1:raise BenchError('Reference mode requires --input-bank 1')
+  if a.metric=='UL':
+   if a.mcs is None:a.mcs=9
+   if a.rb is None:a.rb=50
  radio=coding_parameters(a.metric,a.mcs,a.symbols,a.dl_dmrs_count,a.dl_dmrs_groups,a.dl_tbslbrm)
+ if reference:
+  if a.metric=='DL' and dict(rb=a.rb or 50,carrier_rb=a.carrier_rb or 106,**radio)!=reference[0]['profile']:raise BenchError('Radio configuration does not match reference vector profile')
+  if a.metric=='UL' and (a.rb or 50,a.carrier_rb or 106,radio['mcs'],radio['symbols'])!=(50,106,9,13):raise BenchError('UL reference requires 50 RB, carrier 106, MCS9, 13 symbols')
  if a.metric not in ('dft','idft') and (a.verify!='strict' or a.iterations!=10000 or a.batches!=7):raise BenchError('Verification/iteration/batch options apply only to DFT/IDFT')
  for value,name,lo,hi in [(a.rb,'rb',1,106),(a.carrier_rb,'carrier-rb',1,106),(a.mcs,'mcs',0,28),(a.symbols,'symbols',1,13),(a.trials,'trials',1,100000),(a.iterations,'iterations',1,10000000),(a.batches,'batches',1,1000)]:
   if value is not None and not lo<=value<=hi:raise BenchError(f'--{name} must be in [{lo}, {hi}]')
@@ -248,6 +261,9 @@ def run(a):
  env=os.environ.copy();env.update(LD_LIBRARY_PATH=str(b)+(':'+env['LD_LIBRARY_PATH'] if env.get('LD_LIBRARY_PATH') else ''),RANDOM_SEED=str(a.seed),OAI_RNGSEED=str(a.seed),BENCH_CPU_LIST=cpus,RANDOM_CPU_START=str(min(allowed)),RANDOM_CPU_COUNT=str(len(allowed)),BENCH_INPUT_BANK=str(a.input_bank),BENCH_WARMUP=str(warmup))
  env.pop('BENCH_SLOT_WORKERS',None)
  env.pop('BENCH_SLOT_IQ',None)
+ env.pop('BENCH_DL_REFERENCE_MODE',None)
+ env.pop('BENCH_MODULE_REFERENCE_MODE',None)
+ if reference:env['BENCH_DL_REFERENCE_MODE' if a.metric=='DL' else 'BENCH_MODULE_REFERENCE_MODE']='1'
  env['BENCH_CYCLES']=cycle_mode
  if slot_symbols:
   env.update(BENCH_INPUT_BANK=str(slot_symbols),BENCH_SLOT_WORKERS=str(slot_workers),
@@ -319,6 +335,11 @@ def run(a):
    meta['input']=dict(points=2048,symbols=slot_symbols,seed=a.seed,scale=1,
                       format='little-endian interleaved int16 IQ',component_min=-364,component_max=364)
   if a.metric=='DL':meta['encoding_profile']=dict(rb=rb,carrier_rb=carrier_rb,**radio)
+  if reference:
+   v,payload,expected,digest=reference
+   (out/'reference-input.bin').write_bytes(payload)
+   meta['reference_vector']=dict(path=str(P(a.reference_vector).resolve()),sha256=digest,provenance=v['provenance'],profile=v['profile'],input_format=v['input_format'],output_format=v['output_format'],comparison=v.get('comparison',{'kind':'bits','tolerance':0}))
+   meta['input_protocol']='fixed_external_reference_payload'
   if a.ldpc_version:
    plugin=b/f'libldpc{a.ldpc_version}.so'
    meta.update(ldpc_version=a.ldpc_version,ldpc_library=str(plugin),ldpc_plugin_sha256=sha(plugin) if plugin.exists() else None)
@@ -331,10 +352,11 @@ def run(a):
    meta['notes'].append('LD_PRELOAD was set for this run; preloaded objects can instrument or replace the measured code path.')
   if a.metric=='UL':
    meta.update(rb=rb,carrier_rb=carrier_rb,mcs=radio['mcs'],symbols=radio['symbols'])
-   meta['rfsim_matched']=(rb)==50 and (carrier_rb)==106
-   if not meta['rfsim_matched']:meta['notes'].append('UL allocation is '+str(rb)+' RB instead of the rfsim reference 50 RB; do not compare directly with rfsim runs.')
-  if a.metric=='UL':meta.update(decoder_input='encoded_bpsk_awgn',snr_db=snr,quantization_bits=8,
-                              payload_protocol='one_seeded_random_payload_encoded_once_fresh_awgn_each_trial',
+   meta['rfsim_matched']=not reference and rb==50 and carrier_rb==106
+   if reference:meta['notes'].append('UL reference mode uses the fixed MCS9, two-DMRS, noiseless external-codeword profile; do not compare directly with random-input or RFsim timings.')
+   elif not meta['rfsim_matched']:meta['notes'].append('UL allocation is '+str(rb)+' RB instead of the rfsim reference 50 RB; do not compare directly with rfsim runs.')
+  if a.metric=='UL':meta.update(decoder_input='external_official_codeword_llr' if reference else 'encoded_bpsk_awgn',snr_db=None if reference else snr,quantization_bits=8,
+                              payload_protocol='fixed_external_noiseless_llr' if reference else 'one_seeded_random_payload_encoded_once_fresh_awgn_each_trial',
                               timing_scope='nr_ulsch_decoding_full_tb_excluding_input_generation_and_encoding')
   if a.metric in ('neural','demapper'):
    meta.update(plugin_sha256=sha(a.library),model_sha256=sha(weights) if weights else None,neural_backend=a.neural_backend)
@@ -371,6 +393,12 @@ def run(a):
    cycles['unit']='transport_block' if a.metric in ('UL','DL') else 'transform2048' if a.metric in ('dft','idft') else 'module_call'
    meta['hardware_cycles']=cycles;save(out/'cycles.json',cycles)
    if rc:raise BenchError(f'Benchmark failed ({rc}), see {out}/run.log')
+   if reference:
+    if not (out/'reference-output.bin').is_file():raise BenchError('Missing reference output; rebuild this metric with reference support')
+    verification=compare_vector(v,(out/'reference-output.bin').read_bytes(),expected)
+    verification['reference_sha256']=digest
+    meta['reference_verification']=verification;save(out/'reference-verification.json',verification)
+    if verification['status']!='passed':raise BenchError('Independent reference mismatch; inspect reference-verification.json')
    if cycle_mode=='required' and cycles['status']!='available':raise BenchError('Hardware cycles required but unavailable or invalid; see cycles.json')
    if a.metric in ('neural','demapper'):check_neural_log((out/'run.log').read_text(),a.neural_backend)
    if a.metric=='demapper' and a.neural_backend=='amx':meta['amx_stats']=check_amx_log((out/'run.log').read_text())
@@ -400,15 +428,17 @@ def run(a):
    elif not any(row['record_type'] in ('RESULT','CODING_UL','CODING_DL') for row in parsed):
     raise BenchError('Missing result records')
    for row in raw:
-    if row['record_type']=='RESULT' and 'verification_scope' not in row:row['verification_scope']='serial_same_implementation' if a.metric in ('estimation','measurement','symbol') else 'repeatability_same_implementation'
+    if reference and row['record_type'] in ('RESULT','CODING_UL','CODING_DL'):row['verification_scope']='independent_reference_and_local_checks'
+    elif row['record_type']=='RESULT' and 'verification_scope' not in row:row['verification_scope']='serial_same_implementation' if a.metric in ('estimation','measurement','symbol') else 'repeatability_same_implementation'
     elif row['record_type']=='CODING_UL':row['verification_scope']='crc_and_original_payload'
-    elif row['record_type']=='CODING_DL':row['verification_scope']='repeatability_same_payload'
+    elif row['record_type']=='CODING_DL':row['verification_scope']='independent_reference_and_repeatability' if reference else 'repeatability_same_payload'
    save(out/'results.raw.json',raw);write_csv(out/'results.raw.csv',raw);save(out/'results.json',parsed);write_csv(out/'results.csv',parsed)
    report=summary(parsed);report['hardware_cycles']=cycles
+   if reference:report['reference_verification']=verification
    for key in ('amx_stats','ov_props'):
     if key in meta:report[key]=meta[key]
    if a.metric=='UL':
-    report['decoder_quality']=decoder_quality(parsed)
+    report['decoder_quality']=decoder_quality(parsed,'external_official_codeword_llr' if reference else 'encoded_bpsk_awgn')
     meta['decoder_quality']=report['decoder_quality']
    save(out/'summary.json',report);print(json.dumps(report,indent=2))
    if a.metric=='UL' and report['decoder_quality']['false_positives']:raise BenchError('Decoder CRC passed but payload differs; inspect decoder_quality and run.log')
@@ -456,6 +486,7 @@ def make_parser():
  r.add_argument('--carrier-rb',type=int,help='Carrier RB count (default 106)')
  for opt in ('warmup','mcs','symbols','trials'):r.add_argument('--'+opt,type=int)
  for opt in ('dl-dmrs-count','dl-dmrs-groups','dl-tbslbrm'):r.add_argument('--'+opt,type=int)
+ r.add_argument('--reference-vector',help='Independent input and expected output for the selected metric (portable JSON)')
  r.add_argument('--snr',type=float);r.add_argument('--input-bank',type=int,default=1);r.add_argument('--iterations',type=int,default=10000);r.add_argument('--batches',type=int,default=7)
  r.add_argument('--ldpc-version',help='UL only: load libldpc<version>.so through --loader.ldpc.shlibversion (for example _cpu or _cpu_avx2); a plugin must print its own init banner or the run fails')
  r.add_argument('--slot-symbols',type=int,choices=(1,7,14),help='Measure independent 2048-point symbols as one batch; --batches counts slots')

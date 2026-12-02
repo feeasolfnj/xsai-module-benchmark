@@ -149,7 +149,9 @@ int main(int argc, char **argv)
   // logInit();
   randominit(0);
   unsigned random_seed=getenv("RANDOM_SEED")?strtoul(getenv("RANDOM_SEED"),NULL,0):20261022; srand(random_seed);
-  printf("[RANDOM_INPUT] seed=%u source=direct_prng input_files=0\n",random_seed);
+  printf("[RANDOM_INPUT] seed=%u source=%s input_files=%d\n",random_seed,
+         getenv("BENCH_DL_REFERENCE_MODE") ? "reference_vector" : "direct_prng",
+         getenv("BENCH_DL_REFERENCE_MODE") ? 1 : 0);
 
   int c;
   while ((c = getopt(argc, argv, "--:O:df:hpVg:i:j:n:l:m:r:s:S:y:z:M:N:F:R:P:L:X:")) != -1) {
@@ -530,6 +532,19 @@ int main(int argc, char **argv)
 	//unsigned char test_input[TBS / 8]  __attribute__ ((aligned(16)));
 	for (i = 0; i < TBS / 8; i++)
 		test_input[i] = (unsigned char) rand();
+  const char *reference_mode = getenv("BENCH_DL_REFERENCE_MODE");
+  if (reference_mode) {
+    AssertFatal(TBS == 9480 && available_bits == 14400 && input_fd == NULL,
+                "Unexpected reference workload or input mode\n");
+    FILE *reference_input = fopen("reference-input.bin", "rb");
+    AssertFatal(reference_input != NULL, "Cannot open reference input\n");
+    size_t nread = fread(test_input, 1, TBS / 8, reference_input);
+    int extra = fgetc(reference_input);
+    int read_error = ferror(reference_input);
+    int close_error = fclose(reference_input);
+    AssertFatal(nread == TBS / 8 && extra == EOF && !read_error && !close_error,
+                "Invalid reference input length/read\n");
+  }
 
 #ifdef DEBUG_NR_DLSCHSIM
 	for (i = 0; i < TBS / 8; i++) printf("test_input[i]=%hhu \n",test_input[i]);
@@ -562,6 +577,16 @@ int main(int argc, char **argv)
       unsigned long long output_hash=coding_hash(output,(available_bits+7)/8);
       if(coding_trial==0)expected_output=output_hash;else AssertFatal(expected_output==output_hash,"DL repeated output changed");
       printf("[CODING_DL] trial=%d wall_us=%.6f cpu_us=%.6f bits=%u input_hash=%llu output_hash=%llu\n",coding_trial,wall_us,cpu_us,TBS,input_hash,output_hash);
+    }
+    if (reference_mode) {
+      AssertFatal(coding_repeats > 0 && (available_bits + 7) / 8 <= sizeof(output),
+                  "Invalid reference output size\n");
+      FILE *reference_output = fopen("reference-output.bin", "wb");
+      AssertFatal(reference_output != NULL, "Cannot open reference output\n");
+      size_t nwritten = fwrite(output, 1, (available_bits + 7) / 8, reference_output);
+      int close_error = fclose(reference_output);
+      AssertFatal(nwritten == (available_bits + 7) / 8 && !close_error,
+                  "Cannot write reference output\n");
     }
 
 	}

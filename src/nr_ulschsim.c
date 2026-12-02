@@ -1,5 +1,6 @@
 
 #include <time.h>
+#include "reference_io.h"
 static double coding_clock(clockid_t c){struct timespec t;clock_gettime(c,&t);return t.tv_sec+t.tv_nsec*1e-9;}
 static unsigned long long coding_hash(const void*ptr,size_t n){const unsigned char*p=ptr;unsigned long long h=1469598103934665603ull;for(size_t i=0;i<n;i++){h^=p[i];h*=1099511628211ull;}return h;}
 /*
@@ -145,7 +146,8 @@ int main(int argc, char **argv)
   //logInit();
   randominit(0);
   unsigned random_seed=getenv("RANDOM_SEED")?strtoul(getenv("RANDOM_SEED"),NULL,0):20261022; srand(random_seed);
-  printf("[RANDOM_INPUT] seed=%u source=encoded_bpsk_awgn input_files=0\n",random_seed);
+  printf("[RANDOM_INPUT] seed=%u source=%s input_files=%d\n",random_seed,
+         module_reference_active()?"external_official_codeword_llr":"encoded_bpsk_awgn",module_reference_active()?1:0);
 
   int c;
   while ((c = getopt(argc, argv, "--:O:hg:n:s:S:py:z:M:N:R:F:m:l:q:r:W:")) != -1) {
@@ -441,6 +443,8 @@ int main(int argc, char **argv)
   unsigned int available_bits;
   uint8_t nb_re_dmrs = 6;
   uint8_t length_dmrs = 1;
+  int reference_mode=module_reference_active();
+  if(reference_mode)length_dmrs=2;
   uint8_t N_PRB_oh;
   uint16_t N_RE_prime,code_rate;
   unsigned char mod_order;  
@@ -486,7 +490,7 @@ int main(int argc, char **argv)
   DevAssert(harq_process_ul_ue);
 
   N_PRB_oh   = 0; // higher layer (RRC) parameter xOverhead in PUSCH-ServingCellConfig
-  N_RE_prime = NR_NB_SC_PER_RB*nb_symb_sch - nb_re_dmrs - N_PRB_oh;
+  N_RE_prime = NR_NB_SC_PER_RB*nb_symb_sch - nb_re_dmrs*length_dmrs - N_PRB_oh;
 
   ulsch_ue->pusch_pdu.rnti = n_rnti;
   ulsch_ue->pusch_pdu.mcs_table = mcs_table;
@@ -507,6 +511,12 @@ int main(int argc, char **argv)
 
   for (i = 0; i < TBS / 8; i++)
     test_input[i] = (unsigned char) rand();
+  int16_t *reference_llr=NULL;
+  if(reference_mode){
+    if(TBS!=9480||available_bits!=14400||Nl!=1||mod_order!=2||input_fd!=NULL)reference_fail("Unexpected UL reference profile");
+    reference_llr=malloc(available_bits*sizeof(int16_t));if(!reference_llr)reference_fail("Allocation failed");
+    FILE*f=reference_in();reference_read(f,test_input,TBS/8);reference_read(f,reference_llr,available_bits*sizeof(int16_t));reference_in_close(f);
+  }
 
 #ifdef DEBUG_NR_ULSCHSIM
   for (i = 0; i < TBS / 8; i++) printf("test_input[i]=%hhu \n",test_input[i]);
@@ -516,7 +526,7 @@ int main(int argc, char **argv)
   ///////////
   unsigned int G = available_bits;
 
-  if (input_fd == NULL) {
+  if (input_fd == NULL && !reference_mode) {
     uint8_t ULSCH_ids[] = {0};
     nr_ulsch_encoding(UE, ulsch_ue, 0, 0, &G, 1, ULSCH_ids, 0);
   }
@@ -535,8 +545,8 @@ int main(int argc, char **argv)
     sigma = 1.0 / sqrt(2.0 * SNR_lin);
     AssertFatal(isfinite(SNR_lin) && SNR_lin > 0 && isfinite(sigma) && sigma > 0,
                 "SNR cannot produce a finite positive noise variance\n");
-    printf("[DECODER_INPUT] mode=encoded_bpsk_awgn snr_db=%.6f sigma=%.12g qbits=%u payload_hash=%llu coded_bits=%u\n",
-           SNR,sigma,qbits,coding_hash(test_input,TBS/8),available_bits);
+    printf("[DECODER_INPUT] mode=%s snr_db=%.6f sigma=%.12g qbits=%u payload_hash=%llu coded_bits=%u\n",
+           reference_mode?"external_official_codeword_llr":"encoded_bpsk_awgn",SNR,sigma,qbits,coding_hash(test_input,TBS/8),available_bits);
     errors_bit_uncoded = 0;
     n_errors = 0;
     n_false_positive = 0;
@@ -546,7 +556,8 @@ int main(int argc, char **argv)
       harq_process_gNB->harq_to_be_cleared = true;
 
       unsigned trial_uncoded_errors = 0;
-      for (i = 0; i < available_bits; i++) {
+      if(reference_mode)memcpy(pusch_vars->llr,reference_llr,available_bits*sizeof(int16_t));
+      else for (i = 0; i < available_bits; i++) {
         /* Encoder output is bit-packed, least-significant bit first. */
         unsigned bit = (harq_process_ul_ue->f[i >> 3] >> (i & 7)) & 1;
         modulated_input[i] = bit ? -1.0 : 1.0;
@@ -582,10 +593,15 @@ int main(int argc, char **argv)
       bool decode_success = crc_valid && payload_match;
       n_errors += !decode_success;
       n_false_positive += crc_valid && !payload_match;
-      printf("[CODING_UL] trial=%d wall_us=%.6f cpu_us=%.6f segments=%d segment_sum_us=%.6f per_segment_us=%.6f input_hash=%llu output_hash=%llu input_mode=encoded_bpsk_awgn snr_db=%.6f decode_success=%d crc_valid=%d payload_match=%d uncoded_bit_errors=%u coded_bits=%u payload_bits=%u\n",
+      printf("[CODING_UL] trial=%d wall_us=%.6f cpu_us=%.6f segments=%d segment_sum_us=%.6f per_segment_us=%.6f input_hash=%llu output_hash=%llu input_mode=%s snr_db=%.6f decode_success=%d crc_valid=%d payload_match=%d uncoded_bit_errors=%u coded_bits=%u payload_bits=%u\n",
              trial,wall_us,cpu_us,segs,segment_sum,segs?segment_sum/segs:0,input_hash,
-             coding_hash(harq_process_gNB->b,TBS/8),SNR,decode_success,crc_valid,payload_match,
+             coding_hash(harq_process_gNB->b,TBS/8),reference_mode?"external_official_codeword_llr":"encoded_bpsk_awgn",SNR,decode_success,crc_valid,payload_match,
              trial_uncoded_errors,available_bits,TBS);
+      if(reference_mode){
+        if(!assembled)reference_fail("External codeword was not assembled");
+        if(!decode_success || trial+1==n_trials){FILE*f=reference_out();reference_write(f,harq_process_gNB->b,TBS/8);reference_out_close(f);}
+        if(!decode_success)reference_fail("External codeword CRC/payload mismatch");
+      }
     }
 
     printf("*****************************************\n");
@@ -604,6 +620,7 @@ int main(int argc, char **argv)
     printf("\n");
   }
 
+  free(reference_llr);
   free_nr_ue_ul_harq(UE->ul_harq_processes, NR_MAX_ULSCH_HARQ_PROCESSES, UE->frame_parms.N_RB_UL, UE->frame_parms.nb_antennas_tx);
 
   int nb_slots_to_set = (1 << mu) * NR_NUMBER_OF_SUBFRAMES_PER_FRAME;

@@ -1654,9 +1654,11 @@ int main(int argc,char**argv){
  int bank=getenv("BENCH_INPUT_BANK")?atoi(getenv("BENCH_INPUT_BANK")):1;AssertFatal(bank>=1&&bank<=16,"input bank");
  int warmup=getenv("BENCH_WARMUP")?atoi(getenv("BENCH_WARMUP")):20;
  tb_context_t *bases[16],*refs[16],*c=tb_random(seed,50),*base=NULL,*ref=NULL;
- for(int i=0;i<bank;i++){uint32_t next=seed+(uint32_t)i*2654435761u;bases[i]=tb_random(next,50);refs[i]=tb_random(next,50);initFloatingCoresTpool(0,&refs[i]->g->threadPool,true,"reference");tb_execute(refs[i],TB_KIND);}
+ if(module_reference_active()){reference_single_bank(bank);tb_reference_load(c);}
+ for(int i=0;i<bank;i++){uint32_t next=seed+(uint32_t)i*2654435761u;bases[i]=tb_random(next,50);refs[i]=tb_random(next,50);tb_reference_load(bases[i]);tb_reference_load(refs[i]);initFloatingCoresTpool(0,&refs[i]->g->threadPool,true,"reference");tb_execute(refs[i],TB_KIND);}
  base=bases[0];ref=refs[0];
- printf("[RANDOM_INPUT] seed=%u source=xorshift32 iq_min=-2048 iq_max=2047 file_reads=0 reference=serial_same_random_input\n",seed);
+ if(module_reference_active())printf("[RANDOM_INPUT] seed=%u source=reference_vector file_reads=3 reference=serial_same_external_input\n",seed);
+ else printf("[RANDOM_INPUT] seed=%u source=xorshift32 iq_min=-2048 iq_max=2047 file_reads=0 reference=serial_same_random_input\n",seed);
   initFloatingCoresTpool(workers,&c->g->threadPool,true,"module-tpool");
  printf("[STANDALONE] kind=%d rb=%d fft=%d rx=%d layers=%d qm=%d symbols=%d dmrs_mask=%u G=%u workers=%d no_link_setup=1\n",TB_KIND,c->h->pdu.rb_size,c->h->fp.ofdm_symbol_size,c->h->fp.nb_antennas_rx,c->h->pdu.nrOfLayers,c->h->pdu.qam_mod_order,c->h->pdu.nr_of_symbols,c->h->pdu.ul_dmrs_symb_pos,c->G,workers);
  for(int i=0;i<warmup;i++){tb_restore(c,base);tb_execute(c,TB_KIND);tb_check(c,ref);}
@@ -1666,6 +1668,13 @@ int main(int argc,char**argv){
  pmu_begin();double t0=tb_clock(CLOCK_MONOTONIC_RAW);tb_execute(c,TB_KIND);wall+=tb_clock(CLOCK_MONOTONIC_RAW)-t0;pmu_end(1);calls++;if((calls&255)==0)tb_check(c,ref);}while(tb_clock(CLOCK_MONOTONIC_RAW)-begin<seconds);
  double window_wall=tb_clock(CLOCK_MONOTONIC_RAW)-begin;cpu=tb_clock(CLOCK_PROCESS_CPUTIME_ID)-process_begin;
  tb_check(c,ref);AssertFatal(tb_digest(base->g->common_vars.rxdataF[0][0],c->rx_count*sizeof(c16_t))==tb_digest(c->g->common_vars.rxdataF[0][0],c->rx_count*sizeof(c16_t)),"input changed");
+ if(module_reference_active()){
+   FILE*f=reference_out();NR_gNB_PUSCH*v=c->g->pusch_vars;
+   if(TB_KIND==0){c16_t*ch=(c16_t*)v->ul_ch_estimates[0];for(int s=0;s<13;s++)if((1057>>s)&1)reference_write(f,ch+s*2048+16,568*sizeof(c16_t));}
+   else if(TB_KIND==1){int32_t values[4]={v->ulsch_power[0],v->ulsch_noise_power[0],c->g->ulsch[0].ulsch_measurements.rx_rssi_dBm,c->g->ulsch[0].ulsch_measurements.wideband_cqi_tot};reference_write(f,values,sizeof(values));}
+   else {reference_write(f,v->llr,c->G*sizeof(int16_t));c16_t*comp=(c16_t*)v->rxdataF_comp[0];int stride=ceil_mod(600,16);for(int s=0;s<13;s++)reference_write(f,comp+s*stride,v->ul_valid_re_per_slot[s]*sizeof(c16_t));}
+   reference_out_close(f);
+ }
  printf("[RESULT] kind=%d workers=%d calls=%lu mean_us=%.9f wall_s=%.9f cpu_s=%.9f cores=%.9f verification=passed verification_scope=serial_same_implementation input_hash=%llu window_wall_s=%.9f compute_fraction=%.9f\n",TB_KIND,workers,calls,wall*1e6/calls,wall,cpu,cpu/window_wall,(unsigned long long)immutable,window_wall,wall/window_wall);/* All jobs have completed and outputs were checked above. This process owns
     the pool until exit. Avoid the upstream abort/join race under CPU overcommit;
     process exit reclaims waiting workers outside the measured interval. */

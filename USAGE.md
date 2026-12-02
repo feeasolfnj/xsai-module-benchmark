@@ -2,6 +2,8 @@
 
 跨架构配置、官方 SRK 和 TensorRT engine 用法见 [MULTIARCH.md](MULTIARCH.md)。
 
+八项传统 PHY 指标可选 `--reference-vector` 独立参考正确性验证，详见 [MODULE_REFERENCE_SUITE.md](MODULE_REFERENCE_SUITE.md)。
+
 ## 克隆后的操作
 
 ```bash

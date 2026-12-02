@@ -6,6 +6,8 @@
 
 **完整参数说明见 [新版完整使用说明](USAGE.md)**：环境检查、非连续CPU集、输入库、UL/DL扫参、预热剔除和DFT校验模式。
 
+**八项传统 PHY 模块独立正确性检查见 [跨架构正确性验证套件](MODULE_REFERENCE_SUITE.md)**：编码采用 Aerial 官方 MATLAB 参考模型，其他模块使用相应标准和独立数学已知答案；神经插件暂缓。官方编码参考生成详见 [REFERENCE_VALIDATION.md](REFERENCE_VALIDATION.md)。
+
 在 **K3 RISC-V、x86-64、ARM64 Linux** 上，用直接生成的随机输入测试使用者自己的 XSAI 或官方 SRK/OAI PHY 模块。不是 RFsim，不包含完整 XSAI 工程、预编译库、神经网络权重或测试机器的私人日志。
 
 ## 测试项目

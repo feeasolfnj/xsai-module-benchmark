@@ -6,6 +6,7 @@
 #include "PHY/defs_gNB.h"
 #include "PHY/defs_RU.h"
 #include "radio/COMMON/common_lib.h"
+#include "reference_io.h"
 typedef struct {
  uint64_t magic;uint32_t version,header_size;int frame,slot,symbol,kind;
  int chest_time,chest_freq,dmrs_antennas,symbols_per_task,cell_id,rnti,max_ch;uint32_t nvar;
@@ -48,5 +49,21 @@ static void tb_restore(tb_context_t*c,const tb_context_t*base){
  PHY_VARS_gNB*g=c->g,*b=base->g;NR_gNB_PUSCH*v=g->pusch_vars,*s=b->pusch_vars;int32_t**ch=v->ul_ch_estimates,**comp=v->rxdataF_comp,**phase=v->ptrs_phase_per_slot;int16_t*llr=v->llr,*valid=v->ul_valid_re_per_slot;*v=*s;v->ul_ch_estimates=ch;v->rxdataF_comp=comp;v->ptrs_phase_per_slot=phase;v->llr=llr;v->ul_valid_re_per_slot=valid;
  memcpy(ch[0],s->ul_ch_estimates[0],c->ch_count*sizeof(c16_t));memcpy(comp[0],s->rxdataF_comp[0],c->comp_count*sizeof(c16_t));memcpy(llr,s->llr,c->G*sizeof(int16_t));memcpy(valid,s->ul_valid_re_per_slot,14*sizeof(int16_t));
  fourDimArray_t*n0=g->measurements.n0_subband_power,*n0db=g->measurements.n0_subband_power_dB;g->measurements=b->measurements;g->measurements.n0_subband_power=n0;g->measurements.n0_subband_power_dB=n0db;memcpy(n0->data,b->measurements.n0_subband_power->data,c->h->fp.N_RB_UL*sizeof(unsigned));memcpy(n0db->data,b->measurements.n0_subband_power_dB->data,c->h->fp.N_RB_UL*sizeof(unsigned));g->ulsch[0].ulsch_measurements=b->ulsch[0].ulsch_measurements;g->ulsch[0].delay=b->ulsch[0].delay;c->h->max_ch=base->h->max_ch;c->h->nvar=base->h->nvar;
+}
+
+/* External active-slot layout: 13 x (12*RB) RX IQ, then channel IQ in
+ * allocation order, then G int16 descrambling signs, then 106 noise u32. */
+static void tb_reference_load(tb_context_t*c){
+ if(!module_reference_active())return;
+ int rb=c->h->pdu.rb_size,n=rb*12;
+ if(rb!=50||c->h->fp.ofdm_symbol_size!=2048||c->h->pdu.nr_of_symbols!=13||c->h->pdu.ul_dmrs_symb_pos!=1057)reference_fail("Unexpected PUSCH reference profile");
+ FILE*f=reference_in();
+ c16_t *rx=c->g->common_vars.rxdataF[0][0],*ch=(c16_t*)c->g->pusch_vars->ul_ch_estimates[0];
+ memset(rx,0,c->rx_count*sizeof(c16_t));memset(ch,0,c->ch_count*sizeof(c16_t));
+ for(int s=0;s<13;s++)reference_read(f,rx+s*2048+c->h->fp.first_carrier_offset,n*sizeof(c16_t));
+ for(int s=0;s<13;s++)reference_read(f,ch+s*2048,n*sizeof(c16_t));
+ reference_read(f,c->scramble,c->G*sizeof(int16_t));
+ reference_read(f,c->g->measurements.n0_subband_power->data,106*sizeof(uint32_t));reference_in_close(f);
+ c->g->measurements.n0_power_tot=((uint32_t*)c->g->measurements.n0_subband_power->data)[0];
 }
 

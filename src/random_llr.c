@@ -1697,14 +1697,16 @@ int main(int argc,char**argv){logInit();set_glog(OAILOG_ERR);cpu_meas_enabled=1;
  int32_t*mag[16],*rx[16];int16_t*ref[16],*out[16];
  for(int k=0;k<bank;k++){mag[k]=tb_alloc(608*sizeof(int32_t));rx[k]=tb_alloc(c->comp_count*sizeof(c16_t));ref[k]=tb_alloc(2432*sizeof(int16_t));out[k]=tb_alloc(2432*sizeof(int16_t));
   for(int i=0;i<1216;i++){((int16_t*)rx[k])[i]=(tb_rng(&rng)&4095)-2048;((int16_t*)mag[k])[i]=1+(tb_rng(&rng)&2047);}
+  if(module_reference_active()){reference_single_bank(bank);FILE*f=reference_in();reference_read(f,rx[k],1216*sizeof(int16_t));reference_read(f,mag[k],608*sizeof(int32_t));reference_in_close(f);}
   c->g->pusch_vars->rxdataF_comp[0]=rx[k];run_llr(c,mag[k],ref[k]);
  }
  for(int i=0;i<warmup;i++){int k=i%bank;c->g->pusch_vars->rxdataF_comp[0]=rx[k];run_llr(c,mag[k],out[k]);}
  uint64_t input=tb_digest(rx[0],1216*sizeof(int16_t))^tb_digest(mag[0],608*sizeof(int32_t));
- printf("[RANDOM_INPUT] seed=%u source=xorshift32 file_reads=0 re=600 qm=4 input_bank=%d input_hash=%llu\n",seed,bank,(unsigned long long)input);
+ printf("[RANDOM_INPUT] seed=%u source=%s file_reads=%d re=600 qm=4 input_bank=%d input_hash=%llu\n",seed,module_reference_active()?"reference_vector":"xorshift32",module_reference_active()?1:0,bank,(unsigned long long)input);
  unsigned calls=0;double wall=0,begin=tb_clock(CLOCK_MONOTONIC_RAW),cpu0=tb_clock(CLOCK_PROCESS_CPUTIME_ID);
  do{pmu_begin();double t=tb_clock(CLOCK_MONOTONIC_RAW);for(int i=0;i<128;i++){int k=(calls+i)%bank;c->g->pusch_vars->rxdataF_comp[0]=rx[k];run_llr(c,mag[k],out[k]);}wall+=tb_clock(CLOCK_MONOTONIC_RAW)-t;pmu_end(128);calls+=128;}while(tb_clock(CLOCK_MONOTONIC_RAW)-begin<seconds);
  double window=tb_clock(CLOCK_MONOTONIC_RAW)-begin,cpu=tb_clock(CLOCK_PROCESS_CPUTIME_ID)-cpu0;int verified=1;
  for(int k=0;k<bank;k++)if(memcmp(ref[k],out[k],2400*sizeof(int16_t)))verified=0;AssertFatal(verified,"LLR mismatch");
+ if(module_reference_active()){FILE*f=reference_out();reference_write(f,out[0],2400*sizeof(int16_t));reference_out_close(f);}
  printf("[RESULT] calls=%u mean_us=%.9f cores=%.9f verified=%d input_bank=%d input_hash=%llu output_hash=%llu\n",calls,wall*1e6/calls,cpu/window,verified,bank,(unsigned long long)input,(unsigned long long)tb_digest(out[0],4800));return 0;
 }

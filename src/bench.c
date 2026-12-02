@@ -7,6 +7,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <time.h>
+#include "reference_io.h"
 #ifndef BENCH_PMU_CYCLES_H
 /* Standalone protocol tests may compile without the injected PMU header. */
 static inline void pmu_begin(void){}
@@ -29,10 +30,12 @@ int main(int argc,char**argv){
  int status=latency_verification_status(),skip=!strcmp(mode,"skip");
  for(int i=0;i<4096*bank;i++){rng^=rng<<13;rng^=rng>>17;rng^=rng<<5;x[i]=(rng%729)-364;}
  int slot_workers=option("BENCH_SLOT_WORKERS",0);
+ if(slot_workers&&module_reference_active())reference_fail("Reference mode is incompatible with slot mode");
  if(slot_workers){
   int result=run_dft_slot(x,bank,slot_workers,warmup,batches,inverse);
   free(x);free(y);free(ref);return result;
  }
+ if(module_reference_active()){reference_single_bank(bank);FILE*f=reference_in();reference_read(f,x,8192);reference_in_close(f);}
  if(!skip){
   int matched=status!=0;
   for(int b=0;b<bank;b++){reference_module.run(x+4096*b,ref,1);selected_module.run(x+4096*b,y,1);if(memcmp(ref,y,8192))matched=0;}
@@ -46,6 +49,7 @@ int main(int argc,char**argv){
  double wall=tm(CLOCK_MONOTONIC_RAW)-w,cpu=tm(CLOCK_PROCESS_CPUTIME_ID)-c;
  qsort(samples,batches,sizeof(double),cmp);
  double median=batches%2?samples[batches/2]:(samples[batches/2-1]+samples[batches/2])/2;
+ if(module_reference_active()){FILE*f=reference_out();reference_write(f,y,8192);reference_out_close(f);}
  printf("[RESULT] transform=%s points=2048 median_batch_mean_us=%.9f mean_us=%.9f cores=%.6f verification=%s verification_scope=local_original_comparison input_bank=%d batches=%d iterations=%d seed=%u\n",inverse?"idft":"dft",median,wall*1e6/(batches*(double)iterations),cpu/wall,status<0?"skipped":status?"passed":"failed",bank,batches,iterations,seed);
  free(x);free(y);free(ref);free(samples);return 0;
 }
