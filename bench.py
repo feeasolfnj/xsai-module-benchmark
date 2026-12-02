@@ -155,7 +155,9 @@ def build(a):
    continue
   if key=='dft':
    cc=expand(recipes[14]);i=cc.index('-o');cc[i+1]=str(out/'parallel_fft.o');cc=[str(ROOT/'src/parallel_fft.c') if x==str(ROOT/'src/adapter.c') else x for x in cc];execute(cc)
-   execute([*expand(recipes[15]),'-include',str(ROOT/'src/pmu_cycles.h')])
+   # The PMU header is force-included before bench.c's own feature macros.
+   # Define GNU interfaces at compile time for slot pthread affinity on K3.
+   execute([*expand(recipes[15]),'-D_GNU_SOURCE','-include',str(ROOT/'src/pmu_cycles.h')])
   first,last=PAIRS[key];compile_cmd=expand(recipes[first])
   execute(compile_cmd);link=expand(recipes[last])
   if key=='dft':link+=['-Wl,--no-as-needed','-lm','-Wl,--as-needed']

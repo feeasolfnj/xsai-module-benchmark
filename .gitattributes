@@ -1,0 +1,4 @@
+# Reference vectors use file SHA256 as a provenance identifier. Keep their
+# checkout bytes identical on Windows-hosted WSL and native Linux.
+examples/reference-dl-*.json text eol=lf
+examples/reference-suite/*.json text eol=lf

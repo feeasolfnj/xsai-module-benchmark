@@ -69,6 +69,8 @@ jobs:
           python3 bench.py build --srk "$RUNNER_TEMP/oai" --build "$RUNNER_TEMP/oai/build" --profile official
       - name: Execute each CPU module, one and eight requested threads
         run: python3 tests/official_smoke.py
+      - name: Check independent PHY reference vectors and negative cases
+        run: python3 tests/module_reference_smoke.py --threads 1 --negative --out results/independent-reference
       - name: Regression tests
         run: python3 -m unittest discover -s tests -v
       - uses: actions/upload-artifact@v4
